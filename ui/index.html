@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KB Search 测试控制台 · EdgeOne Makers</title>
+<style>
+  :root {
+    --bg: #0b1020; --bg2: #11182c; --card: #151d33; --card2: #1a2440;
+    --line: #293556; --text: #e8eefc; --muted: #93a1c4; --dim: #66769c;
+    --brand: #38e0b0; --brand2: #4aa8ff; --ok: #38e0b0; --warn: #ffb454;
+    --err: #ff6b7a; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: radial-gradient(1200px 600px at 20% -10%, #1b2a53 0%, transparent 60%), var(--bg);
+    color: var(--text); font: 14px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    min-height: 100vh;
+  }
+  .app { max-width: 1120px; margin: 0 auto; padding: 32px 20px 80px; }
+  .card {
+    background: linear-gradient(180deg, var(--card) 0%, var(--bg2) 100%);
+    border: 1px solid var(--line); border-radius: 14px; padding: 20px; margin-bottom: 18px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.18);
+  }
+  .card h2 { margin: 0 0 4px; font-size: 16px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .card h2 code { font: 11px var(--mono); color: var(--dim); background: #0d1426; padding: 2px 7px; border-radius: 5px; }
+  .hint { color: var(--dim); font-size: 12px; margin: 0 0 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+  label { display: block; font-size: 12px; color: var(--muted); }
+  label > span { display: block; margin-bottom: 6px; font-weight: 600; }
+  input, select, textarea {
+    width: 100%; background: #0c1325; color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 9px 11px; font: 13px var(--mono); outline: none;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--brand2); box-shadow: 0 0 0 3px rgba(74,168,255,.12); }
+  textarea { resize: vertical; min-height: 62px; font-family: inherit; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
+  button {
+    border: 1px solid transparent; border-radius: 8px; padding: 9px 16px; cursor: pointer;
+    font: 600 13px system-ui, sans-serif; transition: .15s ease;
+  }
+  button.primary { background: linear-gradient(135deg, var(--brand), #2bb6d8); color: #062018; }
+  button.primary:hover { filter: brightness(1.08); transform: translateY(-1px); }
+  button:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+  .out { margin-top: 16px; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .badge {
+    font: 11px var(--mono); padding: 4px 9px; border-radius: 6px;
+    background: #0d1426; border: 1px solid var(--line); color: var(--muted);
+  }
+  .badge b { color: var(--text); font-weight: 600; }
+  .badge.ok b { color: var(--ok); } .badge.err b { color: var(--err); }
+  .msg { border-left: 3px solid var(--warn); background: #221c10; padding: 9px 12px; border-radius: 0 8px 8px 0; margin: 8px 0; font-size: 12px; }
+  .msg.err { border-color: var(--err); background: #26141a; }
+  .hit { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 8px 0; background: #0d1426; }
+  .hit .meta { font: 11px var(--mono); color: var(--dim); display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 8px; }
+  .hit .meta b { color: var(--brand2); font-weight: 600; }
+  .hit .content { white-space: pre-wrap; word-break: break-word; font-size: 13px; color: var(--text); }
+  details { margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; background: #0b1120; }
+  summary { cursor: pointer; padding: 9px 12px; font: 12px var(--mono); color: var(--muted); }
+  pre { margin: 0; padding: 12px; overflow: auto; max-height: 340px; font: 11px/1.5 var(--mono); color: #b9c8ea; border-top: 1px solid var(--line); white-space: pre-wrap; word-break: break-word; }
+  @media (max-width: 600px) { .app { padding: 20px 12px 60px; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <section class="card">
+    <h2>单次检索 <code>POST /search</code></h2>
+    <p class="hint">调用一次 kb.search，回显命中命名空间、耗时与逐字段结构校验结果。</p>
+    <form id="form-single">
+      <label><span>query（留空则使用服务端默认样例问题）</span><textarea id="q" placeholder="什么是 EdgeOne Makers？"></textarea></label>
+      <div class="grid" style="margin-top:12px">
+        <label><span>topK（1~30，留空默认 5）</span><input id="topK" type="number" placeholder="5"></label>
+        <label><span>rerank</span><select id="rerank"><option value="">默认 true</option><option value="true">true</option><option value="false">false</option></select></label>
+        <label><span>kbId（可选）</span><input id="kbId" placeholder="不传则用项目默认库"></label>
+        <label><span>callStyle</span><select id="callStyle"><option value="">two-args（默认）</option><option value="two-args">two-args</option><option value="single-object">single-object</option></select></label>
+      </div>
+      <div class="row">
+        <button class="primary" type="submit" id="btn-single">执行检索</button>
+      </div>
+    </form>
+    <div id="single-out" class="out"></div>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var $ = function (id) { return document.getElementById(id); };
+  var isStaging = /qcdntest\.cn|pre-global/.test(location.hostname);
+
+  function genConvId() {
+    return "web-" + Math.random().toString(36).slice(2, 10) + "-" + Date.now().toString(36);
+  }
+
+  var state = { convId: genConvId(), skipEnabled: isStaging, skipToken: "eop-1022" };
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); return node; }
+  function badge(k, v, kind) {
+    var b = el("span", "badge" + (kind ? " " + kind : ""));
+    b.appendChild(document.createTextNode(k + " "));
+    b.appendChild(el("b", null, v));
+    return b;
+  }
+  function message(parent, text, kind) { parent.appendChild(el("div", "msg" + (kind ? " " + kind : ""), text)); }
+  function jsonBlock(parent, title, value) {
+    var d = el("details");
+    d.appendChild(el("summary", null, title));
+    var raw;
+    try { raw = JSON.stringify(value, null, 2); } catch (e) { raw = String(value); }
+    if (raw.length > 20000) raw = raw.slice(0, 20000) + "\n…[truncated]";
+    d.appendChild(el("pre", null, raw));
+    parent.appendChild(d);
+  }
+
+  function requestHeaders() {
+    var h = { "content-type": "application/json", "makers-conversation-id": state.convId };
+    if (state.skipEnabled && state.skipToken) h["X-SKIP-TOKEN"] = state.skipToken;
+    return h;
+  }
+
+  function callApi(path, body) {
+    var started = Date.now();
+    return fetch(path, { method: "POST", headers: requestHeaders(), body: JSON.stringify(body || {}) })
+      .then(function (res) {
+        return res.text().then(function (text) {
+          var data;
+          try { data = JSON.parse(text); } catch (e) { data = { raw: text }; }
+          return { status: res.status, data: data, ms: Date.now() - started, body: body || {} };
+        });
+      })
+      .catch(function (err) {
+        return { status: 0, data: { error: String(err) }, ms: Date.now() - started, body: body || {} };
+      });
+  }
+
+  function singlePayload() {
+    var b = {};
+    var q = $("q").value.trim();
+    if (q) b.query = q;
+    var k = $("topK").value.trim();
+    if (k !== "") b.topK = Number(k);
+    var r = $("rerank").value;
+    if (r) b.rerank = (r === "true");
+    var id = $("kbId").value.trim();
+    if (id) b.kbId = id;
+    var cs = $("callStyle").value;
+    if (cs) b.callStyle = cs;
+    return b;
+  }
+
+  function renderSingle(res) {
+    var out = clear($("single-out"));
+    var d = res.data || {};
+    var v = d.validation || {};
+    var ok = d.ok === true && res.status === 200;
+
+    var badges = el("div", "badges");
+    badges.appendChild(badge("结果", ok ? "PASS" : "FAIL", ok ? "ok" : "err"));
+    badges.appendChild(badge("HTTP", res.status));
+    badges.appendChild(badge("耗时", (d.durationMs !== undefined ? d.durationMs : res.ms) + "ms"));
+    badges.appendChild(badge("hits", v.hitCount === undefined ? "—" : v.hitCount));
+    badges.appendChild(badge("Reranked", v.reranked === null || v.reranked === undefined ? "—" : String(v.reranked)));
+    out.appendChild(badges);
+
+    if (d.usedDefaultQuery) message(out, "未传 query，服务端使用了默认样例问题。");
+    (d.hints || []).forEach(function (h) { message(out, h); });
+    (v.problems || []).forEach(function (p) { message(out, "契约校验：" + p, "err"); });
+    if (d.error) message(out, "[" + (d.error.name || "Error") + "] " + (d.error.message || ""), "err");
+    if (d.errors && d.errors.length) d.errors.forEach(function (e) { message(out, "入参：" + e, "err"); });
+
+    if (d.answer) {
+      var a = d.answer;
+      var abox = el("div", "hit");
+      var ameta = el("div", "meta");
+      ameta.appendChild(el("b", null, "回答"));
+      ameta.appendChild(el("span", null, "model " + a.model));
+      ameta.appendChild(el("span", null, a.durationMs + "ms"));
+      ameta.appendChild(el("span", null, "片段 " + a.usedHits));
+      abox.appendChild(ameta);
+      if (a.ok) abox.appendChild(el("div", "content", a.content));
+      else {
+        var ae = a.error || {};
+        message(abox, "回答生成失败：" + (ae.message || "unknown"), "err");
+        var diag = [];
+        if (ae.status) diag.push("status=" + ae.status);
+        if (ae.code) diag.push("code=" + ae.code);
+        if (ae.url) diag.push("url=" + ae.url);
+        if (ae.contentType) diag.push("content-type=" + ae.contentType);
+        if (ae.keyFingerprint) diag.push("key=" + ae.keyFingerprint);
+        if (diag.length) message(abox, diag.join("  "));
+        if (ae.bodySnippet) message(abox, "响应片段：" + ae.bodySnippet);
+      }
+      out.appendChild(abox);
+    }
+
+    (v.hitsPreview || []).forEach(function (h, i) {
+      var box = el("div", "hit");
+      var meta = el("div", "meta");
+      meta.appendChild(el("span", null, "#" + (i + 1)));
+      meta.appendChild(el("span", null, "Score " + h.Score));
+      meta.appendChild(el("span", null, "DocId " + h.DocId));
+      meta.appendChild(el("span", null, "File " + h.FileName));
+      meta.appendChild(el("span", null, "Chunk " + h.ChunkIndex));
+      meta.appendChild(el("span", null, "len " + h.ContentLength));
+      box.appendChild(meta);
+      box.appendChild(el("div", "content", h.Content));
+      out.appendChild(box);
+    });
+    jsonBlock(out, "完整 /search 响应", d);
+  }
+
+  function withLoading(btn, fn) {
+    var original = btn.textContent;
+    btn.disabled = true; btn.textContent = "请求中…";
+    return fn().then(function (r) { btn.disabled = false; btn.textContent = original; return r; },
+                     function () { btn.disabled = false; btn.textContent = original; });
+  }
+
+  $("form-single").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var btn = $("btn-single");
+    var body = singlePayload();
+    withLoading(btn, function () { return callApi("/search", body).then(renderSingle); });
+  });
+})();
+</script>
+</body>
+</html>

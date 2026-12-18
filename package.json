@@ -1,0 +1,15 @@
+{
+  "name": "kb-search-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "EdgeOne Makers Agent for testing context.kb.search in the test environment",
+  "scripts": {
+    "deploy": "edgeone makers deploy",
+    "deploy:preview": "edgeone makers deploy -e preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

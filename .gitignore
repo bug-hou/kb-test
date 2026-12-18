@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.edgeone/*
+.tef_dist/*
+*.log
+.DS_Store
+.history
+kb
