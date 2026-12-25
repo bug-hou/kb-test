@@ -10,6 +10,8 @@
  * - 不回显 token / env 值，诊断信息只给「是否存在」与非敏感字段。
  */
 
+import { Tracer, dumpError } from './_trace';
+
 type AnyRecord = Record<string, any>;
 
 export const MAX_QUERY_LENGTH = 2000;
@@ -54,6 +56,8 @@ export interface ErrorInfo {
   status?: unknown;
   operation?: unknown;
   requestId?: unknown;
+  /** 完整错误对象转储（含 stack、cause 与 SDK 附加字段），便于定位 522 等网络错误。 */
+  raw?: unknown;
 }
 
 export interface HitPreview {
@@ -133,9 +137,10 @@ function normalizeError(error: unknown): ErrorInfo {
       status: extra.status,
       operation: extra.operation,
       requestId: extra.requestId,
+      raw: dumpError(error),
     };
   }
-  return { name: 'NonErrorThrown', message: messageOf(error) };
+  return { name: 'NonErrorThrown', message: messageOf(error), raw: dumpError(error) };
 }
 
 /**
@@ -189,15 +194,20 @@ function envDiagnostics(context: unknown): EnvDiagnostics {
 }
 
 /** 不发起检索，只确认 context.kb.search 是否可用。 */
-export function inspectContext(context: unknown): ProbeReport {
+export function inspectContext(context: unknown, tracer?: Tracer): ProbeReport {
+  tracer?.log('inspectContext', '开始探测 context.kb 与运行环境');
   const { kb, error } = getKb(context);
   const reason = unavailableReason(kb, error);
-  return {
+  const env = envDiagnostics(context);
+  const kbKeys = describeKeys(kb);
+  tracer?.log('inspectContext', 'context.kb 探测结果', {
     available: reason === undefined,
-    kbKeys: describeKeys(kb),
-    env: envDiagnostics(context),
-    reason,
-  };
+    reason: reason ?? null,
+    kbKeys,
+    env,
+    getKbError: error ?? null,
+  });
+  return { available: reason === undefined, kbKeys, env, reason };
 }
 
 function emptyValidation(): ValidationReport {
@@ -260,12 +270,16 @@ export function validateResult(result: unknown): ValidationReport {
 export async function runSearch(
   context: unknown,
   input: SearchInput,
-  options: { logErrors?: boolean } = {},
+  options: { logErrors?: boolean; tracer?: Tracer } = {},
 ): Promise<SearchReport> {
+  const tracer = options.tracer;
   const request = { query: input.query, options: input.options, callStyle: input.callStyle };
+  tracer?.log('runSearch', '开始执行 kb.search', { query: input.query, options: input.options, callStyle: input.callStyle });
+
   const { kb, error: initError } = getKb(context);
   const reason = unavailableReason(kb, initError);
   if (!kb || reason) {
+    tracer?.error('runSearch', 'context.kb 不可用，未发起检索', { reason: reason ?? 'unknown', initError: initError ?? null });
     return {
       ok: false,
       request,
@@ -278,12 +292,24 @@ export async function runSearch(
 
   const started = Date.now();
   try {
+    tracer?.log('kb.search', '调用 context.kb.search（发起上游请求）', {
+      callStyle: input.callStyle,
+      topK: input.options.topK,
+      rerank: input.options.rerank,
+      kbId: input.options.kbId,
+    });
     const raw =
       input.callStyle === 'single-object'
         ? await kb.search({ query: input.query, ...input.options })
         : await kb.search(input.query, input.options);
     const durationMs = Date.now() - started;
     const validation = validateResult(raw);
+    tracer?.log('kb.search', 'kb.search 返回', {
+      durationMs,
+      rawIsObject: raw && typeof raw === 'object',
+      rawKeys: raw && typeof raw === 'object' ? Object.keys(raw as AnyRecord) : null,
+      validation: { valid: validation.valid, hitCount: validation.hitCount, reranked: validation.reranked, scoreRange: validation.scoreRange },
+    });
     return {
       ok: validation.valid,
       request,
@@ -297,6 +323,10 @@ export async function runSearch(
     if (options.logErrors !== false) {
       console.error('[kb-test] kb.search threw:', error);
     }
+    tracer?.error('kb.search', 'kb.search 抛出异常', {
+      durationMs: Date.now() - started,
+      error: dumpError(error),
+    });
     return {
       ok: false,
       request,
@@ -348,7 +378,7 @@ function toCallStyle(value: unknown, errors: string[]): CallStyle {
 const KB_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 
 /** 从 body / query 解析并校验输入；同时支持 GET query 参数，方便 curl 冒烟。 */
-export function readSearchInput(context: unknown, fallbackQuery = DEFAULT_QUERY): SearchInput {
+export function readSearchInput(context: unknown, fallbackQuery = DEFAULT_QUERY, tracer?: Tracer): SearchInput {
   const errors: string[] = [];
   const rawQuery = pick(context, 'query');
   let query = typeof rawQuery === 'string' ? rawQuery : fallbackQuery;
@@ -377,11 +407,19 @@ export function readSearchInput(context: unknown, fallbackQuery = DEFAULT_QUERY)
     }
   }
 
-  return {
+  const result: SearchInput = {
     query,
     options,
     callStyle: toCallStyle(pick(context, 'callStyle'), errors),
     errors,
     usedDefaultQuery,
   };
+  tracer?.log('readSearchInput', '输入解析完成', {
+    query: result.query,
+    usedDefaultQuery: result.usedDefaultQuery,
+    options: result.options,
+    callStyle: result.callStyle,
+    errors: result.errors,
+  });
+  return result;
 }

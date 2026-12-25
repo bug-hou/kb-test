@@ -8,6 +8,7 @@
  *   LLM_THINKING  DeepSeek 思考模式开关 enabled/disabled，默认 disabled（省输出 token）
  */
 import type { KbHit } from './_kb';
+import { Tracer } from './_trace';
 
 type AnyRecord = Record<string, any>;
 
@@ -74,14 +75,23 @@ function buildContext(hits: KbHit[]): string {
     .join('\n\n---\n\n');
 }
 
-export async function answerWithKb(context: unknown, query: string, hits: KbHit[]): Promise<AnswerReport> {
+export async function answerWithKb(context: unknown, query: string, hits: KbHit[], tracer?: Tracer): Promise<AnswerReport> {
   const env = envOf(context);
   const apiKey = cleanKey(env.LLM_API_KEY);
   const apiBase = (str(env.LLM_API_BASE) || DEFAULT_API_BASE).replace(/\/+$/, '');
   const model = str(env.LLM_MODEL) || DEFAULT_MODEL;
   const base: Omit<AnswerReport, 'ok' | 'content' | 'durationMs'> = { model, usedHits: hits.length };
 
+  tracer?.log('answerWithKb', '开始生成回答', {
+    model,
+    apiBase,
+    usedHits: hits.length,
+    hasApiKey: !!apiKey,
+    keyFingerprint: apiKey ? fingerprint(apiKey) : null,
+  });
+
   if (!apiKey) {
+    tracer?.error('answerWithKb', 'LLM_API_KEY 未配置，跳过生成');
     return { ...base, ok: false, content: null, durationMs: 0, error: { message: 'LLM_API_KEY is not configured' } };
   }
 
@@ -96,6 +106,7 @@ export async function answerWithKb(context: unknown, query: string, hits: KbHit[
   const thinking = str(env.LLM_THINKING).toLowerCase() === 'enabled' ? 'enabled' : 'disabled';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  tracer?.log('answerWithKb', '发起 LLM HTTP 请求', { url, model, isDeepSeek, thinking, timeoutMs: TIMEOUT_MS });
   try {
     const resp = await fetch(url, {
       method: 'POST',
@@ -127,6 +138,14 @@ export async function answerWithKb(context: unknown, query: string, hits: KbHit[
           : '';
       const message =
         upstream || `LLM request failed with status ${resp.status} (response is not OpenAI-style JSON)${intranetHint}`;
+      tracer?.error('answerWithKb', 'LLM 请求失败（非 2xx）', {
+        durationMs,
+        status: resp.status,
+        code: str(data?.error?.code) || undefined,
+        contentType: resp.headers.get('content-type') ?? undefined,
+        bodySnippet: upstream ? undefined : text.replace(/\s+/g, ' ').slice(0, 300),
+        keyFingerprint: fingerprint(apiKey),
+      });
       return {
         ...base,
         ok: false,
@@ -145,6 +164,12 @@ export async function answerWithKb(context: unknown, query: string, hits: KbHit[
     }
     const content = str(data?.choices?.[0]?.message?.content);
     if (!content) {
+      tracer?.error('answerWithKb', 'LLM 返回空内容或非 JSON', {
+        durationMs,
+        status: resp.status,
+        contentType: resp.headers.get('content-type') ?? null,
+        bodySnippet: text.replace(/\s+/g, ' ').slice(0, 300),
+      });
       return {
         ...base,
         ok: false,
@@ -159,9 +184,15 @@ export async function answerWithKb(context: unknown, query: string, hits: KbHit[
         },
       };
     }
+    tracer?.log('answerWithKb', 'LLM 返回成功', { durationMs, contentLength: content.length, usage: data?.usage });
     return { ...base, ok: true, content, durationMs, usage: data?.usage };
   } catch (error) {
     const aborted = (error as AnyRecord)?.name === 'AbortError';
+    tracer?.error('answerWithKb', 'LLM 请求异常', {
+      durationMs: Date.now() - started,
+      aborted,
+      message: String((error as Error)?.message ?? error),
+    });
     return {
       ...base,
       ok: false,

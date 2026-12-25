@@ -54,6 +54,21 @@
   .msg { border-left: 3px solid var(--warn); background: #221c10; padding: 9px 12px; border-radius: 0 8px 8px 0; margin: 8px 0; font-size: 12px; }
   .msg.err { border-color: var(--err); background: #26141a; }
   .hit { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 8px 0; background: #0d1426; }
+  .trace { border: 1px solid var(--line); border-radius: 10px; margin: 8px 0; background: #0a0f1c; overflow: hidden; }
+  .trace-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font: 11px var(--mono); border-bottom: 1px solid #101a30; }
+  .trace-entry { border-bottom: 1px solid #101a30; }
+  .trace-entry:last-child { border-bottom: none; }
+  .trace-entry .row { display: flex; gap: 10px; align-items: flex-start; padding: 7px 12px; }
+  .trace-entry .t { color: var(--dim); min-width: 58px; flex: none; font: 11px var(--mono); }
+  .trace-entry .lv { flex: none; font: 10px var(--mono); padding: 1px 7px; border-radius: 5px; text-transform: uppercase; }
+  .trace-entry .lv.info { background: #123048; color: var(--brand2); }
+  .trace-entry .lv.warn { background: #3a2a12; color: var(--warn); }
+  .trace-entry .lv.error { background: #3a1420; color: var(--err); }
+  .trace-entry .lv.debug { background: #1d2133; color: var(--muted); }
+  .trace-entry .step { color: var(--brand); flex: none; font: 11px var(--mono); font-weight: 600; }
+  .trace-entry .msg { color: var(--text); font-size: 12px; line-height: 1.5; word-break: break-word; }
+  .trace-entry .msg.err { color: var(--err); border: none; background: none; padding: 0; margin: 0; }
+  .trace-entry .msg.warn { color: var(--warn); border: none; background: none; padding: 0; margin: 0; }
   .hit .meta { font: 11px var(--mono); color: var(--dim); display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 8px; }
   .hit .meta b { color: var(--brand2); font-weight: 600; }
   .hit .content { white-space: pre-wrap; word-break: break-word; font-size: 13px; color: var(--text); }
@@ -75,6 +90,8 @@
         <label><span>rerank</span><select id="rerank"><option value="">默认 true</option><option value="true">true</option><option value="false">false</option></select></label>
         <label><span>kbId（可选）</span><input id="kbId" placeholder="不传则用项目默认库"></label>
         <label><span>callStyle</span><select id="callStyle"><option value="">two-args（默认）</option><option value="two-args">two-args</option><option value="single-object">single-object</option></select></label>
+        <label><span>retry（1~5，失败重试次数）</span><input id="retry" type="number" min="1" max="5" placeholder="1"></label>
+        <label><span>probe（网关探测）</span><select id="probe"><option value="auto">auto（失败时探测）</option><option value="always">always（总是探测）</option><option value="never">never（不探测）</option></select></label>
       </div>
       <div class="row">
         <button class="primary" type="submit" id="btn-single">执行检索</button>
@@ -121,6 +138,103 @@
     parent.appendChild(d);
   }
 
+  function renderTrace(parent, trace) {
+    if (!trace || !trace.length) return;
+    var box = el("div", "trace");
+    var head = el("div", "trace-head");
+    head.appendChild(el("span", null, "执行日志 trace（" + trace.length + " 步）"));
+    box.appendChild(head);
+    trace.forEach(function (s) {
+      var row = el("div", "trace-entry");
+      var inner = el("div", "row");
+      inner.appendChild(el("span", "t", "+" + s.elapsedMs + "ms"));
+      inner.appendChild(el("span", "lv " + (s.level || "info"), s.level || "info"));
+      inner.appendChild(el("span", "step", s.step));
+      inner.appendChild(el("div", "msg" + (s.level === "error" ? " err" : s.level === "warn" ? " warn" : ""), s.message));
+      row.appendChild(inner);
+      if (s.data !== undefined && s.data !== null) {
+        var d = el("details");
+        d.appendChild(el("summary", null, "data"));
+        var raw;
+        try { raw = JSON.stringify(s.data, null, 2); } catch (e) { raw = String(s.data); }
+        if (raw.length > 8000) raw = raw.slice(0, 8000) + "\n…[truncated]";
+        d.appendChild(el("pre", null, raw));
+        row.appendChild(d);
+      }
+      box.appendChild(row);
+    });
+    parent.appendChild(box);
+  }
+
+  function renderGateway(parent, g) {
+    if (!g) return;
+    var box = el("div", "trace");
+    box.appendChild(el("div", "trace-head", null)).textContent = "KB 网关配置";
+    var row = el("div", "row");
+    row.appendChild(el("span", "step", "gateway"));
+    var lines = [
+      "resolvedBase = " + (g.resolvedBase || "(空)"),
+      "explicit KB_API_BASE = " + (g.explicitBase || "(未设置，走默认)"),
+      "site = " + g.site + "  apiEnv = " + g.apiEnv,
+      "projectId = " + (g.projectId || "(空)"),
+      "kbStoreId = " + (g.kbStoreId || "(空)"),
+      "token = " + (g.hasToken ? "已注入 (" + g.tokenEnvKey + ")" : "缺失"),
+    ];
+    row.appendChild(el("div", "msg", lines.join("\n")));
+    box.appendChild(row);
+    parent.appendChild(box);
+  }
+
+  function renderGatewayLog(parent, g, i) {
+    var box = el("div", "trace");
+    var head = el("div", "trace-head");
+    var ok = g.status !== null && g.status < 400;
+    head.appendChild(el("span", "lv " + (ok ? "info" : "error"), ok ? "HTTP " + g.status : (g.error ? "ERR" : "—")));
+    head.appendChild(el("span", null, "网关请求 #" + (i + 1) + "  " + g.method + "  " + g.durationMs + "ms"));
+    box.appendChild(head);
+
+    var row = el("div", "row");
+    row.appendChild(el("span", "step", g.url));
+    box.appendChild(row);
+
+    if (g.statusText) { var s = el("div", "row"); s.appendChild(el("span", "msg", "statusText: " + g.statusText)); box.appendChild(s); }
+    if (g.error) { var e = el("div", "row"); e.appendChild(el("div", "msg err", "fetch 异常: " + g.error)); box.appendChild(e); }
+
+    if (g.requestBody) jsonBlock(box, "请求体 requestBody", safeJson(g.requestBody));
+    jsonBlock(box, "请求头 requestHeaders", g.requestHeaders || {});
+    jsonBlock(box, "响应头 responseHeaders", g.responseHeaders || {});
+    if (g.responseBody) jsonBlock(box, "响应体 responseBody", safeJson(g.responseBody));
+    parent.appendChild(box);
+  }
+
+  function safeJson(text) {
+    try { return JSON.parse(text); } catch (e) { return text; }
+  }
+
+  function renderProbe(parent, list) {
+    if (!list || !list.length) return;
+    var box = el("div", "trace");
+    box.appendChild(el("div", "trace-head", null)).textContent = "网关探测（" + list.length + " 个地址）";
+    list.forEach(function (p) {
+      var row = el("div", "trace-entry");
+      var inner = el("div", "row");
+      var reachable = p.ok === true;
+      inner.appendChild(el("span", "lv " + (reachable ? "info" : "error"), reachable ? ("HTTP " + p.status) : (p.status ? String(p.status) : "ERR")));
+      inner.appendChild(el("span", "step", p.base));
+      inner.appendChild(el("span", "t", p.durationMs + "ms"));
+      row.appendChild(inner);
+      var detail = el("div", "row");
+      var msg = [];
+      if (p.error) msg.push("error: " + p.error);
+      if (p.requestId) msg.push("requestId: " + p.requestId);
+      if (p.responseBody) msg.push("body: " + p.responseBody);
+      if (msg.length) detail.appendChild(el("div", "msg" + (reachable ? "" : " err"), msg.join("\n")));
+      row.appendChild(detail);
+      box.appendChild(row);
+    });
+    parent.appendChild(box);
+  }
+
   function requestHeaders() {
     var h = { "content-type": "application/json", "makers-conversation-id": state.convId };
     if (state.skipEnabled && state.skipToken) h["X-SKIP-TOKEN"] = state.skipToken;
@@ -154,6 +268,10 @@
     if (id) b.kbId = id;
     var cs = $("callStyle").value;
     if (cs) b.callStyle = cs;
+    var rt = $("retry").value.trim();
+    if (rt !== "") b.retry = Number(rt);
+    var pr = $("probe").value;
+    if (pr) b.probe = pr;
     return b;
   }
 
@@ -163,12 +281,16 @@
     var v = d.validation || {};
     var ok = d.ok === true && res.status === 200;
 
+    // 完整响应同步到浏览器控制台，便于直接在 DevTools 里查看
+    console.log("[kb-test] /search 响应", d);
+
     var badges = el("div", "badges");
     badges.appendChild(badge("结果", ok ? "PASS" : "FAIL", ok ? "ok" : "err"));
     badges.appendChild(badge("HTTP", res.status));
     badges.appendChild(badge("耗时", (d.durationMs !== undefined ? d.durationMs : res.ms) + "ms"));
     badges.appendChild(badge("hits", v.hitCount === undefined ? "—" : v.hitCount));
     badges.appendChild(badge("Reranked", v.reranked === null || v.reranked === undefined ? "—" : String(v.reranked)));
+    if (d.attempts) badges.appendChild(badge("attempts", d.attempts.join("/")));
     out.appendChild(badges);
 
     if (d.usedDefaultQuery) message(out, "未传 query，服务端使用了默认样例问题。");
@@ -176,6 +298,16 @@
     (v.problems || []).forEach(function (p) { message(out, "契约校验：" + p, "err"); });
     if (d.error) message(out, "[" + (d.error.name || "Error") + "] " + (d.error.message || ""), "err");
     if (d.errors && d.errors.length) d.errors.forEach(function (e) { message(out, "入参：" + e, "err"); });
+
+    if (d.error && d.error.raw) {
+      jsonBlock(out, "错误对象完整转储 raw", d.error.raw);
+    }
+    renderGateway(out, d.gateway);
+    (d.gatewayLogs || []).forEach(function (g, i) {
+      renderGatewayLog(out, g, i);
+    });
+    renderProbe(out, d.gatewayProbe);
+    renderTrace(out, d.trace);
 
     if (d.answer) {
       var a = d.answer;
